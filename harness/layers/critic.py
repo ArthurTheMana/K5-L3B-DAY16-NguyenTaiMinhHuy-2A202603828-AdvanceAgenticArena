@@ -91,4 +91,89 @@ class Critic(Middleware):
         #     claims = [], citations = [], và viết lại "answer" nói rõ là
         #     không đủ căn cứ.
         #  6. Cập nhật report["citations"] cho khớp với claims còn lại.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        claims = report.get("claims")
+
+        if not isinstance(claims, list) or not claims:
+            return report
+
+        kept = []
+        observed = ctx.observed_text
+
+        docs = [
+            doc for doc in ctx.corpus.docs
+            if doc.body and doc.body in observed
+        ] if ctx.corpus is not None else []
+
+        for claim in claims:
+            if not isinstance(claim, dict):
+                continue
+
+            text = claim.get("text")
+
+            if not isinstance(text, str) or not text.strip():
+                continue
+
+            # Keep supported claims unchanged.
+            if ctx.saw(text):
+                kept.append(claim)
+                continue
+
+            # Try splitting a claim made from conflicting sources.
+            split_found = False
+
+            for index in range(len(text)):
+                if not text.startswith(" và ", index):
+                    continue
+
+                left = text[:index].strip()
+                right = text[index + 4:].strip()
+
+                if not ctx.saw(left) or not ctx.saw(right):
+                    continue
+
+                left_docs = [
+                    doc for doc in docs
+                    if any(left in line for line in doc.body.splitlines())
+                ]
+
+                right_docs = [
+                    doc for doc in docs
+                    if any(right in line for line in doc.body.splitlines())
+                ]
+
+                pair = next(
+                    (
+                        (a, b)
+                        for a in left_docs
+                        for b in right_docs
+                        if a.doc_id != b.doc_id
+                    ),
+                    None,
+                )
+
+                if pair:
+                    kept.extend([
+                        {"text": left, "doc_id": pair[0].doc_id},
+                        {"text": right, "doc_id": pair[1].doc_id},
+                    ])
+                    report["abstain"] = True
+                    split_found = True
+                    break
+
+            # Unsupported claims are discarded.
+            if not split_found:
+                continue
+
+        report["claims"] = kept
+        report["citations"] = sorted({
+            claim["doc_id"]
+            for claim in kept
+            if isinstance(claim.get("doc_id"), str)
+        })
+
+        if not kept:
+            report["abstain"] = True
+            report["answer"] = "Không đủ căn cứ để đưa ra kết luận."
+            report["citations"] = []
+
+        return report
