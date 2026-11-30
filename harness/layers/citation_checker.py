@@ -80,4 +80,64 @@ class CitationChecker(Middleware):
         #     Đổi doc_id sang nó, GIỮ NGUYÊN text.
         #  4. Không tìm được nguồn nào -> để `critic` xử lý, đừng bịa doc_id.
         #  5. Cập nhật report["citations"] = danh sách doc_id đã sắp xếp.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        claims = report.get("claims")
+
+        if not isinstance(claims, list) or not claims:
+            return report
+
+        if ctx.corpus is None:
+            return report
+
+        observed = ctx.observed_text
+
+        observed_docs = [
+            doc for doc in ctx.corpus.docs
+            if doc.body and doc.body in observed
+        ]
+
+        for claim in claims:
+            if not isinstance(claim, dict):
+                continue
+
+            text = claim.get("text")
+            doc_id = claim.get("doc_id")
+
+            if not isinstance(text, str) or not text.strip():
+                continue
+
+            current_doc = (
+                ctx.corpus.get(doc_id)
+                if isinstance(doc_id, str)
+                else None
+            )
+
+            # Keep an already valid citation.
+            if (
+                current_doc is not None
+                and current_doc.body in observed
+                and any(
+                    text in line
+                    for line in current_doc.body.splitlines()
+                )
+            ):
+                continue
+
+            # Only search for sources that were actually observed.
+            for doc in observed_docs:
+                if any(
+                    text in line
+                    for line in doc.body.splitlines()
+                ):
+                    claim["doc_id"] = doc.doc_id
+                    break
+
+            # Leave unsupported claims for Critic.
+
+        report["citations"] = sorted({
+            claim["doc_id"]
+            for claim in claims
+            if isinstance(claim, dict)
+            and isinstance(claim.get("doc_id"), str)
+        })
+
+        return report
